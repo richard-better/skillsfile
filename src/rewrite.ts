@@ -1,7 +1,11 @@
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SkillFile } from "./frontmatter.js";
 import { run } from "./process.js";
+
+/** The agent CLI that applies `instructions`. */
+export type RewriteAgent = "claude" | "codex";
 
 export interface RewriteRequest {
 	/** Installed skill name. */
@@ -11,6 +15,7 @@ export interface RewriteRequest {
 	instructions: readonly string[];
 	/** Other skills installed from the same source, as installed name -> upstream name. */
 	siblings: ReadonlyMap<string, string>;
+	agent: RewriteAgent;
 	model: string | undefined;
 }
 
@@ -32,19 +37,23 @@ async function withSlot<T>(task: () => Promise<T>): Promise<T> {
 	}
 }
 
-/** Checks each claude binary once: instructions rely on --restricted to confine it. */
+/** Checks each agent binary once: instructions rely on its flags to confine it. */
 const checked = new Map<string, Promise<void>>();
 
-function ensureSupported(claude: string): Promise<void> {
-	let check = checked.get(claude);
+function ensureSupported(
+	binary: string,
+	verify: (binary: string) => Promise<void>,
+): Promise<void> {
+	const key = `${verify.name}:${binary}`;
+	let check = checked.get(key);
 	if (!check) {
-		check = verify(claude);
-		checked.set(claude, check);
+		check = verify(binary);
+		checked.set(key, check);
 	}
 	return check;
 }
 
-async function verify(claude: string): Promise<void> {
+async function verifyClaude(claude: string): Promise<void> {
 	const help = await run(claude, ["--help"]).catch(() => undefined);
 	if (!help) {
 		throw new Error(
@@ -60,6 +69,28 @@ async function verify(claude: string): Promise<void> {
 	).stdout.trim();
 	throw new Error(
 		`Claude Code ${version || "(unknown version)"} at ${path || claude} is too old for instructions, which need --restricted. Update it, or set SKILLSFILE_CLAUDE to a newer claude.`,
+	);
+}
+
+/** Codex flags that confine a rewrite, and the error `codex exec` gives when it lacks them. */
+const CODEX_FLAGS = [
+	"--ephemeral",
+	"--ignore-user-config",
+	"--output-last-message",
+];
+
+async function verifyCodex(codex: string): Promise<void> {
+	const help = await run(codex, ["exec", "--help"]).catch(() => undefined);
+	if (!help) {
+		throw new Error(
+			`Codex (${codex}) was not found; instructions with agent: codex need it installed and logged in, or SKILLSFILE_CODEX set to its path.`,
+		);
+	}
+	const missing = CODEX_FLAGS.filter((flag) => !help.stdout.includes(flag));
+	if (missing.length === 0) return;
+	const version = (await run(codex, ["--version"])).stdout.trim();
+	throw new Error(
+		`Codex ${version || "(unknown version)"} at ${codex} is too old for instructions, which need ${missing.join(", ")}. Update it, or set SKILLSFILE_CODEX to a newer codex.`,
 	);
 }
 
@@ -95,14 +126,18 @@ export function rewritePrompt(request: RewriteRequest): string {
 	].join("\n");
 }
 
+/** What an agent run produced: the exit code, its stderr, and its final message. */
+interface AgentRun {
+	code: number;
+	stderr: string;
+	message: string;
+}
+
 /** Runs Claude Code on a skill directory, confined to it, with no shell and none of the user's settings. */
-export async function rewriteSkill(
-	dir: string,
-	request: RewriteRequest,
-): Promise<void> {
+async function runClaude(dir: string, request: RewriteRequest, prompt: string) {
 	const args = [
 		"-p",
-		rewritePrompt(request),
+		prompt,
 		"--restricted",
 		"--strict-mcp-config",
 		"--disable-slash-commands",
@@ -115,12 +150,68 @@ export async function rewriteSkill(
 	];
 	// SKILLSFILE_CLAUDE points at another Claude Code binary, e.g. a test double.
 	const claude = process.env.SKILLSFILE_CLAUDE ?? "claude";
-	await ensureSupported(claude);
+	await ensureSupported(claude, verifyClaude);
 	const result = await withSlot(() => run(claude, args, { cwd: dir }));
-	const lastLine = result.stdout.trim().split("\n").at(-1)?.trim() ?? "";
+	return { code: result.code, stderr: result.stderr, message: result.stdout };
+}
+
+/**
+ * Runs Codex on a skill directory with its workspace-write sandbox rooted there: edits stay in
+ * the skill (and temp dirs) and there is no network, though unlike Claude's it keeps a shell.
+ * It skips the user's config and rules, and keeps no session.
+ */
+async function runCodex(
+	dir: string,
+	request: RewriteRequest,
+	prompt: string,
+): Promise<AgentRun> {
+	// SKILLSFILE_CODEX points at another Codex binary, e.g. a test double.
+	const codex = process.env.SKILLSFILE_CODEX ?? "codex";
+	await ensureSupported(codex, verifyCodex);
+	const scratch = await mkdtemp(join(tmpdir(), "skillsfile-codex-"));
+	try {
+		const lastMessage = join(scratch, "last-message.txt");
+		const args = [
+			"exec",
+			"--ephemeral",
+			"--ignore-user-config",
+			"--ignore-rules",
+			"--skip-git-repo-check",
+			"--sandbox",
+			"workspace-write",
+			"--cd",
+			dir,
+			"--output-last-message",
+			lastMessage,
+			...(request.model ? ["--model", request.model] : []),
+			"-",
+		];
+		const result = await withSlot(() =>
+			run(codex, args, { cwd: dir, input: prompt }),
+		);
+		const message = await readFile(lastMessage, "utf8").catch(() => "");
+		return { code: result.code, stderr: result.stderr, message };
+	} finally {
+		await rm(scratch, { recursive: true, force: true });
+	}
+}
+
+const AGENTS = {
+	claude: { label: "claude", run: runClaude },
+	codex: { label: "codex", run: runCodex },
+} as const;
+
+/** Applies a request's instructions to the skill in `dir` with the configured agent. */
+export async function rewriteSkill(
+	dir: string,
+	request: RewriteRequest,
+): Promise<void> {
+	const agent = AGENTS[request.agent];
+	const result = await agent.run(dir, request, rewritePrompt(request));
+	const lastLine = result.message.trim().split("\n").at(-1)?.trim() ?? "";
 	if (result.code !== 0) {
 		throw new Error(
-			`claude exited with ${result.code}: ${(result.stderr || result.stdout).trim()}`,
+			`${agent.label} exited with ${result.code}: ${(result.stderr || result.message).trim()}`,
 		);
 	}
 	if (lastLine.startsWith("FAILED:")) {
@@ -130,7 +221,7 @@ export async function rewriteSkill(
 	}
 	if (lastLine !== "DONE") {
 		throw new Error(
-			`claude did not confirm the rewrite; last line: ${lastLine || "(empty)"}`,
+			`${agent.label} did not confirm the rewrite; last line: ${lastLine || "(empty)"}`,
 		);
 	}
 	const skill = SkillFile.parse(await readFile(join(dir, "SKILL.md"), "utf8"));

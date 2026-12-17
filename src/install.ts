@@ -273,7 +273,7 @@ export class Installer {
 	}
 
 	/**
-	 * Applies an entry's instructions with Claude Code, reusing the saved result while the
+	 * Applies an entry's instructions with the configured agent, reusing the saved result while the
 	 * pre-instructions build and the prompt are unchanged. The saved patch starts with a
 	 * header naming that input, which `git apply` ignores.
 	 */
@@ -295,9 +295,10 @@ export class Installer {
 					)
 					.map(([other, sibling]) => [other, upstreamNameOf(other, sibling)]),
 			),
+			agent: this.config.agent,
 			model: this.config.model,
 		};
-		const header = `skillsfile instructions ${hashText(await hashDir(dir), this.config.model ?? "", rewritePrompt(request))}\n`;
+		const header = `skillsfile instructions ${hashText(await hashDir(dir), ...this.agentInputs(), rewritePrompt(request))}\n`;
 		const file = this.instructionsPatchFile(name);
 		const saved = existsSync(file) ? await readFile(file, "utf8") : undefined;
 		if (saved?.startsWith(header)) {
@@ -305,13 +306,22 @@ export class Installer {
 			return;
 		}
 
-		this.log(`rewriting ${name} with claude`);
+		this.log(`rewriting ${name} with ${this.config.agent}`);
 		const base = await mkdtemp(join(await this.scratch, `${name}-base-`));
 		await cp(dir, base, { recursive: true, verbatimSymlinks: true });
 		await rewriteSkill(dir, request);
 		await assertContainedSymlinks(dir);
 		await mkdir(dirname(file), { recursive: true });
 		await writeFile(file, header + (await createPatch(base, dir)));
+	}
+
+	/**
+	 * What a rewrite depends on besides its text: the model and, unless it is the default
+	 * Claude Code, the agent. Claude's hashes stay as they were before `agent` existed.
+	 */
+	private agentInputs(): string[] {
+		const { agent, model } = this.config;
+		return agent === "claude" ? [model ?? ""] : [model ?? "", agent];
 	}
 
 	private instructionsPatchFile(name: string): string {
@@ -330,7 +340,7 @@ export class Installer {
 		);
 		return hashText(
 			stableStringify(entry),
-			this.config.model ?? "",
+			...this.agentInputs(),
 			patch,
 			instructions,
 		);

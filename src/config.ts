@@ -49,7 +49,7 @@ const entrySchema = z
 		/** `false` skips generating agents/openai.yaml; an object overrides its interface fields. */
 		openai: z.union([z.literal(false), openaiInterface]).optional(),
 		/**
-		 * Natural-language edits Claude Code applies after the overrides. The result is saved as
+		 * Natural-language edits the configured agent applies after the overrides. The result is saved as
 		 * patches/<name>.instructions.patch and only regenerated when upstream or the instructions change.
 		 * A list may contain lists, so YAML anchors to shared instruction lists can be combined.
 		 */
@@ -74,7 +74,9 @@ const configSchema = z
 	.object({
 		/** Where skills are installed, relative to skills.yaml. */
 		target: z.string().min(1).optional(),
-		/** Model Claude Code uses for `instructions`; defaults to Claude Code's own default. */
+		/** Agent CLI that applies `instructions`; defaults to Claude Code. */
+		agent: z.enum(["claude", "codex"]).optional(),
+		/** Model that agent uses for `instructions`; defaults to the agent's own default. */
 		model: z.string().min(1).optional(),
 		skills: z
 			.record(
@@ -101,6 +103,7 @@ export interface Config {
 	dir: string;
 	/** Absolute install directory. */
 	target: string;
+	agent: "claude" | "codex";
 	model: string | undefined;
 	skills: Map<string, SkillEntry>;
 }
@@ -130,6 +133,7 @@ export async function loadConfig(
 		file: absolute,
 		dir,
 		target: resolve(dir, parsed.data.target ?? defaultTarget),
+		agent: parsed.data.agent ?? "claude",
 		model: parsed.data.model,
 		skills: new Map(Object.entries(parsed.data.skills)),
 	};

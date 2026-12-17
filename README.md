@@ -50,7 +50,7 @@ skills:
 | `description` | Replaces the frontmatter `description`. |
 | `invocation` | `explicit` sets `disable-model-invocation: true` for Claude Code and `policy.allow_implicit_invocation: false` for Codex, so the skill only runs when invoked by name. `auto` clears both. |
 | `openai` | A missing `agents/openai.yaml` is generated from the name and description. Fields here override it. `false` skips generation. |
-| `instructions` | Natural-language edits Claude Code applies to the skill. A string or a list. See [Instructions](#instructions). |
+| `instructions` | Natural-language edits Claude Code (or Codex, see `agent`) applies to the skill. A string or a list. See [Instructions](#instructions). |
 | `patch` | A unified diff applied last. Create it with `skillsfile diff`. |
 
 ### Sharing settings
@@ -105,7 +105,8 @@ run `skillsfile diff <name>`, which turns the edits into a patch, or to pass `--
 updates better than a diff would:
 
 ```yaml
-model: sonnet                    # optional; defaults to Claude Code's default
+agent: claude                    # optional: claude (default) or codex
+model: sonnet                    # optional; defaults to the agent's default
 
 x-instructions:
   sibling-names: &sibling-names >-
@@ -119,18 +120,27 @@ skills:
     instructions: [*sibling-names, Drop the "Initial Response" section.]
 ```
 
-The [Claude Code](https://claude.com/claude-code) CLI applies them with `claude -p`, so it must be
+By default the [Claude Code](https://claude.com/claude-code) CLI applies them with `claude -p`, so it must be
 installed and logged in. It uses the first `claude` on `PATH`; set `SKILLSFILE_CLAUDE` to pick
 another one (`npx` puts Node's global `bin` first, which may hold an older install). It runs inside a copy of the skill with `--restricted`: only file
 read and edit tools, confined to that copy, with no shell, no MCP servers and none of your
-settings, hooks or `CLAUDE.md`. Rewrites that add symlinks pointing outside the skill are
-rejected. Claude is told the skill's installed and upstream names and
-those of the other skills from the same source.
+settings, hooks or `CLAUDE.md`.
+
+Set `agent: codex` to use the [Codex](https://github.com/openai/codex) CLI instead, which must be
+installed and logged in. It runs `codex exec` inside the same copy with the `workspace-write`
+sandbox, `--ephemeral`, `--ignore-user-config` and `--ignore-rules`: none of your config, rules
+or session history, and no network for the commands it runs. It uses the first `codex` on `PATH`;
+set `SKILLSFILE_CODEX` to pick another one. Codex's sandbox is weaker than Claude's: it keeps a
+shell, and its writes are limited to the skill and temp folders rather than to the skill alone.
+
+With either agent, rewrites that add symlinks pointing outside the skill are rejected. The agent
+is told the skill's installed and upstream names and those of the other skills from the same source.
 
 The result is saved as `patches/<name>.instructions.patch`; commit it. Installs apply the saved
-patch without calling Claude, so they are fast, offline and reproducible. Claude runs again
+patch without calling the agent, so they are fast, offline and reproducible. The agent runs again
 only when its input changes: a new upstream version, different instructions or overrides,
-or another `model`. If it cannot apply the instructions, that skill keeps its previous version.
+or another `model` or `agent`. If it cannot apply the instructions, that skill keeps its previous
+version. Claude's saved patches stay valid when `agent` is left out or set to `claude`.
 
 ### Patches
 

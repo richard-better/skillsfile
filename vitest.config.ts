@@ -8,6 +8,8 @@ export default defineConfig({
 		env: {
 			SKILLSFILE_CLAUDE: new URL("test/fake-claude.mjs", import.meta.url)
 				.pathname,
+			SKILLSFILE_CODEX: new URL("test/fake-codex.mjs", import.meta.url)
+				.pathname,
 		},
 	},
 });
