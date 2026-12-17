@@ -156,9 +156,11 @@ async function runClaude(dir: string, request: RewriteRequest, prompt: string) {
 }
 
 /**
- * Runs Codex on a skill directory with its workspace-write sandbox rooted there: edits stay in
- * the skill (and temp dirs) and there is no network, though unlike Claude's it keeps a shell.
- * It skips the user's config and rules, and keeps no session.
+ * Runs Codex on a skill directory with its workspace-write sandbox rooted there. Writes are
+ * limited to that directory (the temp dirs are excluded, so it cannot reach the base copy the
+ * saved patch is diffed against) and there is no network. Unlike Claude's `--restricted` it
+ * keeps a shell, and it can read any file the user can, so use it on sources you trust. It
+ * skips the user's config, rules and project docs, and keeps no session.
  */
 async function runCodex(
 	dir: string,
@@ -179,6 +181,12 @@ async function runCodex(
 			"--skip-git-repo-check",
 			"--sandbox",
 			"workspace-write",
+			"-c",
+			"sandbox_workspace_write.exclude_tmpdir_env_var=true",
+			"-c",
+			"sandbox_workspace_write.exclude_slash_tmp=true",
+			"-c",
+			"project_doc_max_bytes=0",
 			"--cd",
 			dir,
 			"--output-last-message",

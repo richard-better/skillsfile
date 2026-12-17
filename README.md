@@ -128,10 +128,15 @@ settings, hooks or `CLAUDE.md`.
 
 Set `agent: codex` to use the [Codex](https://github.com/openai/codex) CLI instead, which must be
 installed and logged in. It runs `codex exec` inside the same copy with the `workspace-write`
-sandbox, `--ephemeral`, `--ignore-user-config` and `--ignore-rules`: none of your config, rules
-or session history, and no network for the commands it runs. It uses the first `codex` on `PATH`;
-set `SKILLSFILE_CODEX` to pick another one. Codex's sandbox is weaker than Claude's: it keeps a
-shell, and its writes are limited to the skill and temp folders rather than to the skill alone.
+sandbox, `--ephemeral`, `--ignore-user-config` and `--ignore-rules`, and with project docs
+(`AGENTS.md`) turned off: none of your config, rules or session history. The sandbox allows writes
+only to that copy (temp folders are excluded) and no network. It uses the first `codex` on `PATH`;
+set `SKILLSFILE_CODEX` to pick another one.
+
+Codex's confinement is weaker than Claude's: it keeps a shell and can read any file you can,
+such as `~/.ssh`. A hostile skill could try to steer it into copying a secret into the rewritten
+skill, which would then be saved in the patch. Use `agent: codex` only with sources you trust, and
+read `patches/*.instructions.patch` before you commit it.
 
 With either agent, rewrites that add symlinks pointing outside the skill are rejected. The agent
 is told the skill's installed and upstream names and those of the other skills from the same source.
